@@ -36,7 +36,7 @@ svg{width:100%;height:60px}
 const KEY="verbrauch-v1";
 const T={strom:{n:"Strom",u:"kWh",d:0},wasser:{n:"Wasser",u:"m³",d:3},oel:{n:"Heizöl",u:"l",d:0},preise:{n:"Preise"}};
 const P={strom:{n:"Strom",u:"ct/kWh"},oel:{n:"Heizöl",u:"€/100 l"}};
-let S={tank:2000,e:{strom:[],wasser:[],oel:[]},p:{strom:[],oel:[]}},tab="strom",busy="";
+let S={tank:3000,scale:1000,e:{strom:[],wasser:[],oel:[]},p:{strom:[],oel:[]}},tab="strom",busy="";
 try{const x=JSON.parse(localStorage.getItem(KEY)||"null");if(x)S=Object.assign(S,x)}catch(e){}
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
 const $=s=>document.querySelector(s);
@@ -87,13 +87,13 @@ function view(){
   }
   const t=tab,I=T[t],s=stats(t),o=t==="oel";
   let h=`<div class="c"><h2>Neue Ablesung</h2>`;
-  if(o)h+=`<label>Tankgröße (Liter)</label><input type="number" id="tank" value="${S.tank}">`;
+  if(o)h+=`<div class="r"><div><label>Tankgröße (Liter)</label><input type="number" id="tank" value="${S.tank}"></div><div><label>Skalenende der Anzeige</label><input type="number" id="scale" value="${S.scale}"></div></div>`;
   h+=`<label>Datum</label><input type="date" id="d" value="${today()}">
   <label>Foto als Beleg (optional)</label><input type="file" id="ph" accept="image/*" capture="environment">
   <div class="m" id="st">${busy}</div>`;
-  h+=o?`<div class="r"><div><label>Füllstand (%)</label><input type="number" id="val" min="0" max="100" step="1" inputmode="decimal"></div><div><label>Nachgefüllt (l)</label><input type="number" id="add" min="0" inputmode="decimal" placeholder="0"></div></div>`
+  h+=o?`<div class="r"><div><label>Anzeige am Tank (0–${S.scale})</label><input type="number" id="val" min="0" max="${S.scale}" step="any" inputmode="decimal"></div><div><label>Nachgefüllt (l)</label><input type="number" id="add" min="0" inputmode="decimal" placeholder="0"></div></div>`
       :`<label>Zählerstand (${I.u})</label><input type="number" id="val" step="any" inputmode="decimal">`;
-  h+=`<div class="m">Das Foto wird nur als Beleg gespeichert. Den Wert bitte selbst eintragen.</div><button class="b" data-add="1">Speichern</button></div>`;
+  h+=`${o?`<div class="m">Zeiger ziehen, bis er so steht wie am Tank:</div>`+dial()+`<div class="r"><button class="b g" data-nudge="-5">−5</button><button class="b g" data-nudge="5">+5</button></div>`:""}<div class="m" id="conv"></div><div class="m">Das Foto wird nur als Beleg gespeichert. Den Wert bitte selbst eintragen.</div><button class="b" data-add="1">Speichern</button></div>`;
   if(s){
     h+=`<div class="c"><h2>Verbrauch &amp; Prognose</h2><div class="g2">
     <div class="k"><b>${f(s.pd,o?1:3)} ${I.u}</b><span>pro Tag (Ø seit ${fd(sorted(S.e[t])[0].d)})</span></div>
@@ -103,8 +103,8 @@ function view(){
     </div></div>`;
   }else h+=`<div class="c m">Ab der zweiten Ablesung werden Verbrauch und Prognose berechnet.</div>`;
   const a=sorted(S.e[t]).reverse();
-  if(a.length)h+=`<div class="c"><h2>Ablesungen</h2>${a.map(x=>`<div class="li"><span>${fd(x.d)} · ${o?f(x.pct,0)+" % ("+f(lit(x),0)+" l)"+(x.add?" · +"+f(x.add,0)+" l":""):f(x.v,I.d)+" "+I.u}</span><span>${x.ph?`<button data-ph="${x.id}" style="color:var(--ac)">📷</button>`:""}<button data-del="${x.id}">✕</button></span></div>`).join("")}</div>`;
-  el.innerHTML=h;
+  if(a.length)h+=`<div class="c"><h2>Ablesungen</h2>${a.map(x=>`<div class="li"><span>${fd(x.d)} · ${o?(x.an!=null?"Anzeige "+f(x.an,0)+" → ":"")+f(x.pct,0)+" % ("+f(lit(x),0)+" l)"+(x.add?" · +"+f(x.add,0)+" l":""):f(x.v,I.d)+" "+I.u}</span><span>${x.ph?`<button data-ph="${x.id}" style="color:var(--ac)">📷</button>`:""}<button data-del="${x.id}">✕</button></span></div>`).join("")}</div>`;
+  el.innerHTML=h;thumb();
 }
 
 let pend=null;
@@ -128,30 +128,61 @@ async function exp(){
 async function imp(file){
   try{const x=JSON.parse(await file.text());if(!x.S||!x.S.e)throw 0;
     if(!confirm("Vorhandene Daten werden durch das Backup ersetzt. Fortfahren?"))return;
-    S=Object.assign({tank:2000,e:{strom:[],wasser:[],oel:[]},p:{strom:[],oel:[]}},x.S);save();
+    S=Object.assign({tank:3000,scale:1000,e:{strom:[],wasser:[],oel:[]},p:{strom:[],oel:[]}},x.S);save();
     for(const k in (x.ph||{}))await putP(Number(k),x.ph[k]);view();
   }catch(e){alert("Die Backup-Datei konnte nicht gelesen werden.")}
 }
 
+const CAL=[[0,-143],[250,-83],[500,-11],[750,60],[1000,140]];
+const v2a=v=>{v=Math.min(1000,Math.max(0,v));for(let i=1;i<CAL.length;i++){if(v<=CAL[i][0]){const a=CAL[i-1],b=CAL[i];return b[1]-(b[0]-v)/(b[0]-a[0])*(b[1]-a[1])}}return 140};
+const a2v=g=>{g=Math.min(140,Math.max(-143,g));for(let i=1;i<CAL.length;i++){if(g<=CAL[i][1]){const a=CAL[i-1],b=CAL[i];return a[0]+(g-a[1])/(b[1]-a[1])*(b[0]-a[0])}}return 1000};
+function dial(){
+  const p=(a,r)=>{const t=a*Math.PI/180;return[130+r*Math.sin(t),130-r*Math.cos(t)]};let g="";
+  for(let v=0;v<=1000;v+=50){const a=v2a(v),big=v%250===0,A=p(a,big?88:96),B=p(a,108);
+    g+=`<line x1="${A[0]}" y1="${A[1]}" x2="${B[0]}" y2="${B[1]}" stroke="currentColor" stroke-width="${big?3:1.5}"/>`;
+    if(big){const T=p(a,70);g+=`<text x="${T[0]}" y="${T[1]+4}" text-anchor="middle" font-size="13" fill="currentColor">${f(v*S.scale/1000,0)}</text>`}}
+  return `<svg id="dial" viewBox="0 0 260 260" style="width:100%;max-width:260px;height:auto;display:block;margin:8px auto;touch-action:none;color:var(--tx)"><circle cx="130" cy="130" r="118" fill="var(--bg)" stroke="var(--bd)" stroke-width="3"/>${g}<line id="nd" x1="130" y1="130" x2="130" y2="40" stroke="var(--ac)" stroke-width="4" stroke-linecap="round" transform="rotate(-143 130 130)"/><circle cx="130" cy="130" r="8" fill="var(--ac)"/></svg>`;
+}
+function sync(v,set){
+  const i=$("#val"),c=$("#conv");if(!i||!c)return;
+  if(isNaN(v)){c.textContent="";return}
+  if(set){const st=S.scale/200;v=Math.min(S.scale,Math.max(0,Math.round(v/st)*st));i.value=v}
+  c.textContent="= "+f(v/S.scale*100,0)+" % ≈ "+f(v/S.scale*S.tank,0)+" Liter im Tank";
+  const nd=$("#nd");if(nd)nd.setAttribute("transform","rotate("+v2a(v*1000/S.scale)+" 130 130)");
+}
+function thumb(){const e=$("#st");if(e&&pend)e.innerHTML='<img src="'+pend+'" style="max-height:180px;border-radius:8px;margin-top:6px">'}
+let drag=false;
+function dragTo(e){
+  const r=$("#dial").getBoundingClientRect();let g=Math.atan2(e.clientX-(r.left+r.width/2),-(e.clientY-(r.top+r.height/2)))*180/Math.PI;
+  if(g>140)g=g<178.5?140:-143;else if(g<-143)g=-143;
+  sync(a2v(g)*S.scale/1000,true);
+}
+document.addEventListener("pointerdown",e=>{if(e.target.closest&&e.target.closest("#dial")){drag=true;dragTo(e);e.preventDefault()}});
+document.addEventListener("pointermove",e=>{if(drag)dragTo(e)});
+document.addEventListener("pointerup",()=>{drag=false});
+document.addEventListener("pointercancel",()=>{drag=false});
 document.addEventListener("click",e=>{
   const b=e.target.closest("button");if(!b)return;const D=b.dataset;
   if(D.tab){tab=D.tab;pend=null;view()}
   else if(D.add){
     const v=parseFloat($("#val").value),d=$("#d").value;if(isNaN(v)||!d)return;
     const x={id:Date.now(),d};
-    if(tab==="oel"){S.tank=parseFloat($("#tank").value)||S.tank;x.pct=Math.min(100,Math.max(0,v));x.add=parseFloat($("#add").value)||0}else x.v=v;
+    if(tab==="oel"){S.tank=parseFloat($("#tank").value)||S.tank;S.scale=parseFloat($("#scale").value)||S.scale;x.an=v;x.pct=Math.min(100,Math.max(0,v/S.scale*100));x.add=parseFloat($("#add").value)||0}else x.v=v;
     if(pend){x.ph=x.id;putP(x.id,pend);pend=null}S.e[tab].push(x);save();view();
   }
   else if(D.del){S.e[tab]=S.e[tab].filter(x=>String(x.id)!==D.del);delP(Number(D.del));save();view()}
   else if(D.ph){showPhoto(D.ph)}
   else if(D.exp){exp()}
+  else if(D.nudge){const v=parseFloat($("#val").value);sync((isNaN(v)?0:v)+Number(D.nudge)*S.scale/1000,true)}
   else if(D.padd){const t=D.padd,v=parseFloat($("#pv-"+t).value),d=$("#pd-"+t).value;if(isNaN(v)||!d)return;S.p[t].push({d,v});save();view()}
   else if(D.pdel){const[t,d,v]=D.pdel.split("|");const i=S.p[t].findIndex(x=>x.d===d&&String(x.v)===v);if(i>-1)S.p[t].splice(i,1);save();view()}
 });
+document.addEventListener("input",e=>{if(tab==="oel"&&e.target.id==="val")sync(parseFloat(e.target.value),false)});
 document.addEventListener("change",e=>{
-  if(e.target.id==="ph"&&e.target.files[0]){small(e.target.files[0]).then(u=>{pend=u;$("#st").innerHTML='<img src="'+u+'" style="max-height:90px;border-radius:8px;margin-top:6px">'}).catch(()=>{$("#st").textContent="Das Foto konnte nicht gelesen werden."})}
+  if(e.target.id==="ph"&&e.target.files[0]){small(e.target.files[0]).then(u=>{pend=u;thumb()}).catch(()=>{$("#st").textContent="Das Foto konnte nicht gelesen werden."})}
   if(e.target.id==="imp"&&e.target.files[0])imp(e.target.files[0]);
-  if(e.target.id==="tank"){S.tank=parseFloat(e.target.value)||S.tank;save()}
+  if(e.target.id==="tank"){S.tank=parseFloat(e.target.value)||S.tank;save();view()}
+  if(e.target.id==="scale"){S.scale=parseFloat(e.target.value)||S.scale;save();view()}
 });
 view();
 if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
